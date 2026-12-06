@@ -20,6 +20,8 @@ public partial class App : System.Windows.Application
     private SingleInstanceGuard? _singleInstance;
     private TrayIcon? _trayIcon;
     private WinKeyHook? _winKeyHook;
+    private TouchLauncher? _touchLauncher;
+    private long _nativeRequestedUntil;
     private BackupRestoreRequest? _pendingRestore;
     private readonly GitHubUpdateService _updateService = new();
     private bool _isPaused;
@@ -98,10 +100,18 @@ public partial class App : System.Windows.Application
         {
             DiagnosticLog.Write("Shell integration could not be started; native Start-button behavior remains active.");
         }
+        else
+        {
+            SubscribeTouchLauncher();
+        }
 
         _trayIcon = new TrayIcon(((MainWindow)MainWindow).ShowFromShell,
             SetPaused,
-            WinKeyHook.OpenNativeStartMenu,
+            () =>
+            {
+                _nativeRequestedUntil = Environment.TickCount64 + 2000;
+                WinKeyHook.OpenNativeStartMenu();
+            },
             _appearancePreferences.ThemeStyle,
             _resolvedDarkMode,
             OpenSettings,
@@ -179,6 +189,17 @@ public partial class App : System.Windows.Application
         activationWindow.Close();
     }
 
+    private void SubscribeTouchLauncher()
+    {
+        var window = (MainWindow)MainWindow;
+        _touchLauncher = TouchLauncher.Subscribe(Dispatcher, () =>
+        {
+            if (_isPaused || _winKeyHook?.IsInstalled != true || Environment.TickCount64 < _nativeRequestedUntil)
+                return false;
+            return window.TryShowFromTouchLauncher();
+        });
+    }
+
     private void SetPaused(bool paused)
     {
         if (_isPaused == paused)
@@ -189,6 +210,8 @@ public partial class App : System.Windows.Application
         _isPaused = paused;
         if (paused)
         {
+            _touchLauncher?.Dispose();
+            _touchLauncher = null;
             _winKeyHook?.Dispose();
             _shellIntegration?.Stop();
         }
@@ -199,9 +222,13 @@ public partial class App : System.Windows.Application
                 DiagnosticLog.Write("Win-key hook could not be resumed.");
             }
 
-            if (_shellIntegration?.Start() == false)
+            if (_shellIntegration?.Start() != true)
             {
                 DiagnosticLog.Write("Shell integration could not be resumed.");
+            }
+            else
+            {
+                SubscribeTouchLauncher();
             }
         }
     }
@@ -508,6 +535,7 @@ public partial class App : System.Windows.Application
             SystemEvents.UserPreferenceChanged -= SystemEvents_UserPreferenceChanged;
         }
 
+        _touchLauncher?.Dispose();
         _trayIcon?.Dispose();
         _winKeyHook?.Dispose();
         if (_server is not null)

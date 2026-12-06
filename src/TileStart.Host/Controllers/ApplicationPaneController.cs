@@ -113,6 +113,7 @@ internal sealed class ApplicationPaneController : IDisposable
 
     public IReadOnlyList<AppEntry> LaunchableApps => _launchableApps;
 
+    internal bool CanShowImmediately => !_isDisposed && CanShowFromShell(_applicationContentReady, _applicationVisualsReady);
     public bool ApplicationContentReady => _applicationContentReady;
 
     public bool RecentAppsExpanded => _recentAppsExpanded;

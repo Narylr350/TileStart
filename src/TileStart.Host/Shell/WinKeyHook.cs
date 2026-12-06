@@ -29,11 +29,27 @@ public sealed class WinKeyHook : IDisposable
     private bool _winKeyDown;
     private bool _winKeyChord;
     private uint _winVirtualKey;
+    internal static uint LastKeyboardTick { get; private set; }
 
     public WinKeyHook(Action onStandaloneWinKey)
     {
         _onStandaloneWinKey = onStandaloneWinKey;
         _callback = Callback;
+    }
+
+    internal bool IsInstalled => _hook != 0;
+
+    internal static bool AllowsTouchRelay()
+    {
+        try
+        {
+            using var gate = EventWaitHandle.OpenExisting(NativeStartBypassEventName);
+            return !gate.WaitOne(0);
+        }
+        catch (Exception e) when (e is WaitHandleCannotBeOpenedException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     public bool Start()
@@ -49,6 +65,18 @@ public sealed class WinKeyHook : IDisposable
     public static void OpenNativeStartMenu()
     {
         SignalNativeStartBypass();
+        ToggleNativeStart();
+    }
+
+    internal static bool DismissNativeStartForTouch()
+    {
+        if (!SignalNativeStartBypass()) return false;
+        ToggleNativeStart();
+        return true;
+    }
+
+    private static void ToggleNativeStart()
+    {
         InjectKey((ushort)VkLwin, 0, KeyEventExtendedKey);
         InjectKey((ushort)VkLwin, 0, KeyEventExtendedKey | KeyEventKeyUp);
     }
@@ -79,6 +107,7 @@ public sealed class WinKeyHook : IDisposable
         }
 
         var key = Marshal.PtrToStructure<KeyboardData>(data);
+        LastKeyboardTick = key.Time;
         if (ShouldIgnoreInjectedEvent(key.Flags, key.ExtraInfo))
         {
             return CallNextHookEx(_hook, code, message, data);
@@ -164,7 +193,7 @@ public sealed class WinKeyHook : IDisposable
         keybd_event((byte)virtualKey, (byte)scanCode, flags, TileStartInjectionMarker);
     }
 
-    private static void SignalNativeStartBypass()
+    private static bool SignalNativeStartBypass()
     {
         try
         {
@@ -176,14 +205,15 @@ public sealed class WinKeyHook : IDisposable
                 Thread.Sleep(1000);
                 eventHandle.Reset();
             }, bypassEvent);
+            return true;
         }
         catch (WaitHandleCannotBeOpenedException)
         {
-            // No ShellHook is active, so the injected Win key already reaches the native menu.
+            return false;
         }
         catch (UnauthorizedAccessException)
         {
-            // Fail open: injection still gives Windows a chance to handle the native menu.
+            return false;
         }
     }
 

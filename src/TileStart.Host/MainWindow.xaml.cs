@@ -170,6 +170,14 @@ public partial class MainWindow : Window
 
     public void ShowFromShell() => _appController.ShowFromShellWhenReady();
 
+    internal bool TryShowFromTouchLauncher()
+    {
+        // 与 Win 键不同，原生菜单已在服务用户；不能把尚未就绪的打开请求排到以后。
+        if (IsVisible || !IsEnabled || !_appController.CanShowImmediately) return false;
+        ShowFromShell();
+        return IsVisible;
+    }
+
     public void AllowClose() => _controller.AllowClose();
 
     public void PrepareForApplicationRestart()
