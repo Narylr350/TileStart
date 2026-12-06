@@ -1,11 +1,11 @@
 namespace TileStart.Host.Shell;
 
-internal enum TaskbarHit { Covered, CoveredTopmostTray, WaitingForShell, Taskbar, OtherWindow, NoButton, Inactive }
+internal enum TaskbarHit { Covered, CoveredTopmostTray, CoveredByTopmostApp, Taskbar, OtherWindow, NoButton, Inactive }
 
 internal static class FullscreenTaskbarReveal
 {
     internal static TaskbarHit CoveredHit(bool appTopmost, bool trayTopmost) =>
-        trayTopmost ? TaskbarHit.CoveredTopmostTray : appTopmost ? TaskbarHit.WaitingForShell : TaskbarHit.Covered;
+        trayTopmost ? TaskbarHit.CoveredTopmostTray : appTopmost ? TaskbarHit.CoveredByTopmostApp : TaskbarHit.Covered;
 
     internal static async Task<TaskbarHit> RunAsync(Func<TaskbarHit> inspect, Action<TaskbarHit> reorder, Func<int, Task> delay)
     {
@@ -14,8 +14,8 @@ internal static class FullscreenTaskbarReveal
         foreach (var pause in new[] { 40, 80, 140, 240 })
         {
             var hit = inspect();
-            if (hit is TaskbarHit.Covered or TaskbarHit.CoveredTopmostTray) reorder(hit);
-            else if (hit is not (TaskbarHit.Taskbar or TaskbarHit.WaitingForShell)) return hit;
+            if (hit is TaskbarHit.Covered or TaskbarHit.CoveredTopmostTray or TaskbarHit.CoveredByTopmostApp) reorder(hit);
+            else if (hit != TaskbarHit.Taskbar) return hit;
             await delay(pause);
         }
         return inspect();

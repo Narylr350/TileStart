@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include "FullscreenTaskbar.h"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -376,8 +377,13 @@ namespace
     }
 } // namespace
 
+
+
 int wmain(int argc, wchar_t* argv[])
 {
+    if (argc == 5 && std::wstring_view(argv[1]) == L"--fullscreen-taskbar")
+        return fullscreen_taskbar::Run(argv[2], argv[3], argv[4]);
+
     if (argc == 3 && std::wstring_view(argv[1]) == L"--probe")
     {
         return Probe(argv[2]);

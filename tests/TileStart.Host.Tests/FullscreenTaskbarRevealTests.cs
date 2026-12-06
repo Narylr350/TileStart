@@ -54,14 +54,14 @@ public sealed class FullscreenTaskbarRevealTests
     }
 
     [Fact]
-    public async Task NeverPromotesOrdinaryTrayButRechecksWhenExplorerChangesItsBand()
+    public async Task MixedBandNeedsScopedRevealAndMustVerifyTheRealHit()
     {
-        var waiting = FullscreenTaskbarReveal.CoveredHit(true, false);
-        Assert.Equal(TaskbarHit.WaitingForShell, waiting);
-        var hits = new Queue<TaskbarHit>([waiting, waiting, TaskbarHit.CoveredTopmostTray, TaskbarHit.Taskbar, TaskbarHit.Taskbar]);
+        var mixed = FullscreenTaskbarReveal.CoveredHit(true, false);
+        Assert.Equal(TaskbarHit.CoveredByTopmostApp, mixed);
+        var hits = new Queue<TaskbarHit>([mixed, TaskbarHit.Taskbar, TaskbarHit.Taskbar, TaskbarHit.Taskbar, TaskbarHit.Taskbar]);
         var calls = new List<TaskbarHit>();
         Assert.Equal(TaskbarHit.Taskbar, await FullscreenTaskbarReveal.RunAsync(hits.Dequeue, calls.Add, _ => Task.CompletedTask));
-        Assert.Equal(TaskbarHit.CoveredTopmostTray, Assert.Single(calls));
-        Assert.Equal(waiting, await FullscreenTaskbarReveal.RunAsync(() => waiting, _ => throw new InvalidOperationException(), _ => Task.CompletedTask));
+        Assert.Equal(mixed, Assert.Single(calls));
+        Assert.Equal(mixed, await FullscreenTaskbarReveal.RunAsync(() => mixed, _ => { }, _ => Task.CompletedTask));
     }
 }

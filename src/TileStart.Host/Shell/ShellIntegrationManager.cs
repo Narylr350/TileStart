@@ -112,7 +112,7 @@ public sealed class ShellIntegrationManager : IDisposable
         _stopEvent.Dispose();
     }
 
-    private static string? FindNativeFile(string fileName)
+    internal static string? FindNativeFile(string fileName)
     {
         var localPath = Path.Combine(AppContext.BaseDirectory, fileName);
         if (File.Exists(localPath))

@@ -72,6 +72,7 @@ public class StartWindowController : IDisposable
     private (nint App, nint Tray) _fullscreenBeforeOpen;
     private bool _allowClose;
     private bool _isDismissing;
+    private Process? _temporaryTaskbarOrder;
     private HwndSource? _windowSource;
     private System.Windows.Threading.DispatcherOperation? _initialMotionPreparationOperation;
     private bool _isDisposed;
@@ -250,6 +251,7 @@ public class StartWindowController : IDisposable
 
     public void OnClosing(CancelEventArgs e)
     {
+        ReleaseTemporaryTaskbarOrder();
         PersistPreferredSize();
         if (!_allowClose)
         {
@@ -268,6 +270,7 @@ public class StartWindowController : IDisposable
         }
 
         _isDisposed = true;
+        ReleaseTemporaryTaskbarOrder();
         CancelInitialMotionPreparation();
         InteractiveProcessPriority.Restore();
         _foregroundActivationGeneration++;
@@ -471,9 +474,6 @@ public class StartWindowController : IDisposable
             if (IsForegroundFullscreen(foregroundBeforeOpen, monitor, monitorRect, taskbar))
             {
                 _fullscreenBeforeOpen = (foregroundBeforeOpen, taskbar);
-                // 只有游戏在置顶层时，让 Explorer 先处理这次前台切换；不降级或最小化游戏。
-                if (IsTopmost(foregroundBeforeOpen) && !IsTopmost(taskbar))
-                    _ = SetForegroundWindow(taskbar);
             }
         }
         var edge = StartWindowPlacement.InferTaskbarEdge(monitorRect, taskbarRect);
@@ -571,6 +571,16 @@ public class StartWindowController : IDisposable
         return true;
     }
 
+    private void ReleaseTemporaryTaskbarOrder()
+    {
+        var helper = _temporaryTaskbarOrder;
+        _temporaryTaskbarOrder = null;
+        if (helper is null) return;
+        try { helper.StandardInput.Close(); }
+        catch (System.IO.IOException) { /* 助手已退出，写端无需再通知。 */ }
+        finally { helper.Dispose(); }
+    }
+
     private async Task RevealCoveredTaskbarAsync(nint app, nint tray, nint menu, int generation)
     {
         var monitor = MonitorFromWindow(menu, MonitorDefaultToNearest);
@@ -603,6 +613,18 @@ public class StartWindowController : IDisposable
         void PlaceTrayAboveApp(TaskbarHit hit)
         {
             const uint reorderOnly = SwpNoActivate | 0x0001 | 0x0002 | 0x0200 | 0x4000;
+            if (hit == TaskbarHit.CoveredByTopmostApp)
+            {
+                if (_temporaryTaskbarOrder is not null) return;
+                var path = ShellIntegrationManager.FindNativeFile("TileStart.Injector.exe");
+                if (path is null) return;
+                var info = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true };
+                info.ArgumentList.Add("--fullscreen-taskbar");
+                foreach (var hwnd in new[] { menu, app, tray }) info.ArgumentList.Add(hwnd.ToString("X"));
+                try { _temporaryTaskbarOrder = Process.Start(info); }
+                catch (Win32Exception e) { DiagnosticLog.Write($"Temporary taskbar order unavailable: {e.NativeErrorCode}."); }
+                return;
+            }
             if (hit == TaskbarHit.CoveredTopmostTray)
             {
                 // HWND_TOP 只在任务栏自己的层内提前；不用 HWND_TOPMOST 改变 Explorer 的置顶属性。
@@ -695,6 +717,7 @@ public class StartWindowController : IDisposable
         }
 
         _isDismissing = true;
+        ReleaseTemporaryTaskbarOrder();
         WindowDismissing?.Invoke();
         _foregroundWatchdogTimer.Stop();
         StopEntranceCache();
