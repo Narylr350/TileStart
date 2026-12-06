@@ -147,6 +147,7 @@ public partial class App : System.Windows.Application
         switch (request.Kind)
         {
             case HostRequestKind.Open:
+                DiagnosticLog.Write("IPC OPEN dispatched.");
                 ((MainWindow)MainWindow).ShowFromShell();
                 break;
             case HostRequestKind.Exit:
