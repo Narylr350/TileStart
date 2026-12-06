@@ -93,6 +93,25 @@ public sealed class OpenRequestServerTests
         }
     }
 
+    [Fact]
+    public async Task StopDoesNotWaitForSilentConnectedClientToDisconnect()
+    {
+        var pipeName = $"TileStart.Host.Tests.{Guid.NewGuid():N}";
+        var server = new OpenRequestServer(_ => { }, Dispatcher.CurrentDispatcher, pipeName);
+        server.Start();
+        using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        try
+        {
+            await client.ConnectAsync(2000);
+            await server.StopAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            client.Dispose();
+            await server.StopAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        }
+    }
+
     [Theory]
     [InlineData("OPEN", 1)]
     [InlineData("EXIT", 1)]

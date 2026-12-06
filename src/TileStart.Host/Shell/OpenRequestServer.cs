@@ -1,5 +1,8 @@
+using System.ComponentModel;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Windows.Threading;
 
 namespace TileStart.Host.Shell;
@@ -10,7 +13,9 @@ public sealed class OpenRequestServer
     private readonly Action<HostRequest> _handleRequest;
     private readonly Dispatcher _dispatcher;
     private readonly string _pipeName;
-    private readonly CancellationTokenSource _cancellation = new();
+    private volatile bool _stopping;
+    private readonly object _threadLock = new();
+    private SafeWaitHandle? _readerThread;
     private Task? _listenTask;
 
     public OpenRequestServer(Action<HostRequest> handleRequest, Dispatcher dispatcher)
@@ -27,68 +32,67 @@ public sealed class OpenRequestServer
 
     public void Start()
     {
-        // Shell 等待限时回执；管道 I/O 不可排在 WPF 的布局和入场动画后面。
-        _listenTask = Task.Run(() => ListenAsync(_cancellation.Token));
+        // Shell 的回执期限只有 75 ms。接收与回执使用同一个阻塞线程，
+        // 不等待 WPF Dispatcher，也不把第二次点击排在后台目录扫描之后。
+        _listenTask = Task.Factory.StartNew(Listen, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     public async Task StopAsync()
     {
-        _cancellation.Cancel();
-        if (_listenTask is not null)
+        _stopping = true;
+        if (_listenTask is not { } listener) return;
+        while (!listener.IsCompleted)
         {
-            try
+            lock (_threadLock)
             {
-                await _listenTask;
+                if (_readerThread is not null) CancelSynchronousIo(_readerThread);
             }
-            catch (OperationCanceledException)
-            {
-            }
+            // 若取消恰好落在“检查停止”与进入阻塞调用之间，下一轮再唤醒。
+            await Task.WhenAny(listener, Task.Delay(20)).ConfigureAwait(false);
         }
-
-        _cancellation.Dispose();
+        await listener.ConfigureAwait(false);
     }
 
-    private async Task ListenAsync(CancellationToken cancellationToken)
+    private void Listen()
     {
-        while (!cancellationToken.IsCancellationRequested)
+        const uint threadTerminate = 1; // CancelSynchronousIo 要求的线程句柄访问权。
+        using var thread = OpenThread(threadTerminate, false, GetCurrentThreadId());
+        if (thread.IsInvalid) throw new Win32Exception();
+        lock (_threadLock) _readerThread = thread;
+        try
         {
-            await using var pipe = new NamedPipeServerStream(_pipeName,
-                PipeDirection.InOut,
-                1,
-                PipeTransmissionMode.Message,
-                PipeOptions.Asynchronous);
-            try
+            while (!_stopping)
             {
-                await pipe.WaitForConnectionAsync(cancellationToken);
-                await using var message = new MemoryStream();
-                var buffer = new byte[4096];
-                do
+                using var pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, 1,
+                    PipeTransmissionMode.Message, PipeOptions.None, 4096, 1);
+                try
                 {
-                    var count = await pipe.ReadAsync(buffer, cancellationToken);
-                    if (count == 0)
+                    pipe.WaitForConnection();
+                    using var message = new MemoryStream();
+                    var buffer = new byte[4096];
+                    do
                     {
-                        break;
-                    }
+                        if (_stopping) return;
+                        var count = pipe.Read(buffer, 0, buffer.Length);
+                        if (count == 0) break;
+                        message.Write(buffer, 0, count);
+                    } while (!pipe.IsMessageComplete);
 
-                    await message.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
-                } while (!pipe.IsMessageComplete);
-
-                var accepted = HostRequest.TryDecode(message.ToArray(), out var request);
-                if (accepted)
-                {
-                    _ = _dispatcher.BeginInvoke(() => _handleRequest(request));
+                    var accepted = HostRequest.TryDecode(message.ToArray(), out var request);
+                    if (accepted) _ = _dispatcher.BeginInvoke(() => _handleRequest(request));
+                    pipe.WriteByte(accepted ? (byte)1 : (byte)0);
                 }
-
-                await pipe.WriteAsync(new[] { accepted ? (byte)1 : (byte)0 }, cancellationToken);
-                await pipe.FlushAsync(cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (IOException)
-            {
+                catch (IOException) { /* 客户端断开或退出时取消了阻塞读取。 */ }
+                catch (OperationCanceledException) when (_stopping) { return; }
             }
         }
+        finally { lock (_threadLock) _readerThread = null; }
     }
+
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeWaitHandle OpenThread(uint access, bool inherit, uint threadId);
+    [DllImport("kernel32.dll")]
+    private static extern bool CancelSynchronousIo(SafeWaitHandle thread);
 }
