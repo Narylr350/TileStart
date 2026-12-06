@@ -471,6 +471,9 @@ public class StartWindowController : IDisposable
             if (IsForegroundFullscreen(foregroundBeforeOpen, monitor, monitorRect, taskbar))
             {
                 _fullscreenBeforeOpen = (foregroundBeforeOpen, taskbar);
+                // 只有游戏在置顶层时，让 Explorer 先处理这次前台切换；不降级或最小化游戏。
+                if (IsTopmost(foregroundBeforeOpen) && !IsTopmost(taskbar))
+                    _ = SetForegroundWindow(taskbar);
             }
         }
         var edge = StartWindowPlacement.InferTaskbarEdge(monitorRect, taskbarRect);
@@ -538,6 +541,8 @@ public class StartWindowController : IDisposable
         return result;
     }
 
+    private static bool IsTopmost(nint window) => (GetWindowLongPtrW(window, -20) & 8) != 0;
+
     private static bool IsForegroundFullscreen(nint foreground, nint monitor, PixelRect bounds, nint taskbar)
     {
         if (foreground == taskbar || MonitorFromWindow(foreground, MonitorDefaultToNearest) != monitor ||
@@ -569,8 +574,9 @@ public class StartWindowController : IDisposable
     private async Task RevealCoveredTaskbarAsync(nint app, nint tray, nint menu, int generation)
     {
         var monitor = MonitorFromWindow(menu, MonitorDefaultToNearest);
+        TaskbarHit? firstCovered = null;
         var check = await FullscreenTaskbarReveal.RunAsync(Inspect, PlaceTrayAboveApp, Task.Delay);
-        DiagnosticLog.Write($"Fullscreen Start-button hit: result={check}.");
+        DiagnosticLog.Write($"Fullscreen Start-button hit: firstCovered={firstCovered}, result={check}.");
 
         TaskbarHit Inspect()
         {
@@ -589,18 +595,25 @@ public class StartWindowController : IDisposable
             var hit = GetAncestor(WindowFromPoint(point), 2);
             if (hit == tray) return TaskbarHit.Taskbar;
             if (hit != app) return TaskbarHit.OtherWindow;
-            return ((GetWindowLongPtrW(app, -20) | GetWindowLongPtrW(tray, -20)) & 8) == 0
-                ? TaskbarHit.Covered : TaskbarHit.TopmostBand;
+            var covered = FullscreenTaskbarReveal.CoveredHit(IsTopmost(app), IsTopmost(tray));
+            firstCovered ??= covered;
+            return covered;
         }
 
-        void PlaceTrayAboveApp()
+        void PlaceTrayAboveApp(TaskbarHit hit)
         {
+            const uint reorderOnly = SwpNoActivate | 0x0001 | 0x0002 | 0x0200 | 0x4000;
+            if (hit == TaskbarHit.CoveredTopmostTray)
+            {
+                // HWND_TOP 只在任务栏自己的层内提前；不用 HWND_TOPMOST 改变 Explorer 的置顶属性。
+                _ = SetWindowPos(tray, 0, 0, 0, 0, 0, reorderOnly);
+                return;
+            }
             // 只移动任务栏到原全屏窗口前一位，不移动游戏或其他应用。前一窗口若在置顶层，
             // 使用 HWND_TOP（不是 HWND_TOPMOST）保持任务栏原有的普通窗口层。
             var previous = GetWindow(app, 3); // GW_HWNDPREV
             if (previous == tray) return;
             if (previous != 0 && (GetWindowLongPtrW(previous, -20) & 8) != 0) previous = 0;
-            const uint reorderOnly = SwpNoActivate | 0x0001 | 0x0002 | 0x0200 | 0x4000;
             SetWindowPos(tray, previous, 0, 0, 0, 0, reorderOnly);
         }
     }
