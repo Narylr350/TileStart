@@ -69,6 +69,7 @@ public class StartWindowController : IDisposable
     private readonly StartWindowLifecycle _foregroundLifecycle = new();
     private TaskbarEdge _taskbarEdge = TaskbarEdge.Bottom;
     private int _foregroundActivationGeneration;
+    private nint _fullscreenBeforeOpen;
     private bool _allowClose;
     private bool _isDismissing;
     private HwndSource? _windowSource;
@@ -194,6 +195,7 @@ public class StartWindowController : IDisposable
         }
 
         var foregroundBeforeOpen = GetForegroundWindow();
+        _fullscreenBeforeOpen = 0;
         CancelInitialMotionPreparation();
         InteractiveProcessPriority.Boost();
         _beforeShow();
@@ -370,6 +372,14 @@ public class StartWindowController : IDisposable
         _window.Focus();
         var foreground = GetForegroundWindow();
         var acquired = foreground != 0 && ForegroundBelongsToStart(foreground);
+        if (acquired && _fullscreenBeforeOpen != 0)
+        {
+            // Explorer 在前台切换后才重排任务栏。等菜单取得焦点，再检查真正挡住它的窗口。
+            var fullscreen = _fullscreenBeforeOpen;
+            _fullscreenBeforeOpen = 0;
+            _ = _window.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+                () => RevealCoveredTaskbar(fullscreen, handle, generation));
+        }
         _foregroundLifecycle.ObserveForeground(
             foreground != 0,
             acquired,
@@ -459,7 +469,10 @@ public class StartWindowController : IDisposable
         var (taskbar, taskbarRect) = FindTaskbar(monitor);
         if (foregroundBeforeOpen != 0 && taskbar != 0)
         {
-            TryActivateTaskbarOverFullscreen(foregroundBeforeOpen, monitor, monitorRect, taskbar);
+            if (IsForegroundFullscreen(foregroundBeforeOpen, monitor, monitorRect, taskbar))
+            {
+                _fullscreenBeforeOpen = foregroundBeforeOpen;
+            }
         }
         var edge = StartWindowPlacement.InferTaskbarEdge(monitorRect, taskbarRect);
         _taskbarEdge = edge;
@@ -526,13 +539,13 @@ public class StartWindowController : IDisposable
         return result;
     }
 
-    private static void TryActivateTaskbarOverFullscreen(nint foreground, nint monitor, PixelRect bounds, nint taskbar)
+    private static bool IsForegroundFullscreen(nint foreground, nint monitor, PixelRect bounds, nint taskbar)
     {
         if (foreground == taskbar || MonitorFromWindow(foreground, MonitorDefaultToNearest) != monitor ||
             GetWindowThreadProcessId(foreground, out var pid) == 0 || pid == Environment.ProcessId ||
             !GetClientRect(foreground, out var client))
         {
-            return;
+            return false;
         }
 
         var origin = new Point();
@@ -540,7 +553,7 @@ public class StartWindowController : IDisposable
             !StartWindowPlacement.CoversMonitor(new PixelRect(origin.X, origin.Y,
                 origin.X + client.Right, origin.Y + client.Bottom), bounds))
         {
-            return;
+            return false;
         }
 
         var className = new StringBuilder(64);
@@ -548,13 +561,56 @@ public class StartWindowController : IDisposable
             className.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" ||
             GetForegroundWindow() != foreground)
         {
-            return;
+            return false;
         }
 
-        // 全屏时先给 Explorer 正常的激活机会，再由菜单取得焦点；不改任务栏的隐藏或置顶属性。
-        var accepted = SetForegroundWindow(taskbar);
-        DiagnosticLog.Write($"Fullscreen taskbar activation requested: accepted={accepted}.");
+        return true;
     }
+
+    private async void RevealCoveredTaskbar(nint fullscreen, nint menu, int generation)
+    {
+        if (_isDisposed || !_window.IsVisible || generation != _foregroundActivationGeneration ||
+            GetForegroundWindow() != menu)
+            return;
+        var monitor = MonitorFromWindow(menu, MonitorDefaultToNearest);
+        var (tray, rect) = FindTaskbar(monitor);
+        if (tray == 0 || rect is not { Width: > 0, Height: > 0 } bounds)
+            return;
+        var point = new Point { X = bounds.Left + bounds.Width / 2, Y = bounds.Top + bounds.Height / 2 };
+        if (GetAncestor(WindowFromPoint(point), 2) != fullscreen)
+            return;
+        // 只调整普通窗口的前后顺序，不撤销游戏的置顶，也不把 Explorer 或游戏提升为置顶窗口。
+        if (((GetWindowLongPtrW(fullscreen, -20) | GetWindowLongPtrW(tray, -20)) & 8) != 0)
+            return;
+        const uint reorderOnly = SwpNoActivate | 0x0001 | 0x0002 | 0x0200 | 0x4000;
+        if (!CanSwapWithoutCoveringApp(fullscreen, tray))
+        {
+            // 先让任务栏与全屏窗口相邻；不能把全屏应用降到其他可见应用后面。
+            if (!SetWindowPos(tray, fullscreen, 0, 0, 0, 0, reorderOnly)) return;
+            await Task.Delay(100);
+            if (_isDisposed || generation != _foregroundActivationGeneration || GetForegroundWindow() != menu ||
+                GetAncestor(WindowFromPoint(point), 2) != fullscreen || !CanSwapWithoutCoveringApp(fullscreen, tray) ||
+                ((GetWindowLongPtrW(fullscreen, -20) | GetWindowLongPtrW(tray, -20)) & 8) != 0) return;
+        }
+        var moved = SetWindowPos(fullscreen, tray, 0, 0, 0, 0, reorderOnly);
+        DiagnosticLog.Write($"Fullscreen taskbar order requested: accepted={moved}.");
+    }
+
+    private static bool CanSwapWithoutCoveringApp(nint fullscreen, nint tray)
+    {
+        var next = fullscreen;
+        for (int i = 0; i < 512 && (next = GetWindow(next, 2)) != 0; i++)
+        {
+            if (next == tray) return true;
+            if (IsNativeWindowVisible(next)) return false;
+        }
+        return false;
+    }
+
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flags);
+    [DllImport("user32.dll")] private static extern nint GetWindowLongPtrW(nint window, int index);
+    [DllImport("user32.dll", EntryPoint = "IsWindowVisible")] private static extern bool IsNativeWindowVisible(nint window);
 
     private static PixelRect ToPixelRect(Rect rect) => new(rect.Left, rect.Top, rect.Right, rect.Bottom);
 
