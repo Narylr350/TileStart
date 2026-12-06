@@ -49,6 +49,50 @@ public sealed class OpenRequestServerTests
         Assert.Equal(expected, await serverTask.WaitAsync(TimeSpan.FromSeconds(2)));
     }
 
+    [Fact]
+    public async Task BusyWpfDispatcherStillAcknowledgesClickBeforeProcessingIt()
+    {
+        var pipeName = $"TileStart.Host.Tests.{Guid.NewGuid():N}";
+        var started = new TaskCompletionSource<OpenRequestServer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handled = new TaskCompletionSource<HostRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseUi = new ManualResetEventSlim();
+        var ui = new Thread(() =>
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            dispatcher.BeginInvoke(() =>
+            {
+                var server = new OpenRequestServer(request => handled.TrySetResult(request), dispatcher, pipeName);
+                server.Start();
+                started.SetResult(server);
+                releaseUi.Wait(TimeSpan.FromSeconds(10));
+            });
+            Dispatcher.Run();
+        }) { IsBackground = true };
+        ui.SetApartmentState(ApartmentState.STA);
+        ui.Start();
+        var server = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await client.ConnectAsync(timeout.Token);
+            await client.WriteAsync("OPEN"u8.ToArray(), timeout.Token);
+            var ack = new byte[1];
+            Assert.Equal(1, await client.ReadAsync(ack, timeout.Token));
+            Assert.Equal(1, ack[0]);
+            Assert.False(handled.Task.IsCompleted);
+            releaseUi.Set();
+            Assert.Equal(HostRequestKind.Open, (await handled.Task.WaitAsync(TimeSpan.FromSeconds(2))).Kind);
+        }
+        finally
+        {
+            releaseUi.Set();
+            await server.StopAsync();
+            Dispatcher.FromThread(ui)!.BeginInvokeShutdown(DispatcherPriority.Normal);
+            Assert.True(ui.Join(TimeSpan.FromSeconds(5)));
+        }
+    }
+
     [Theory]
     [InlineData("OPEN", 1)]
     [InlineData("EXIT", 1)]

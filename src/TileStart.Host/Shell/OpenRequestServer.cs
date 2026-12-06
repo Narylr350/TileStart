@@ -27,7 +27,8 @@ public sealed class OpenRequestServer
 
     public void Start()
     {
-        _listenTask = ListenAsync(_cancellation.Token);
+        // Shell 等待限时回执；管道 I/O 不可排在 WPF 的布局和入场动画后面。
+        _listenTask = Task.Run(() => ListenAsync(_cancellation.Token));
     }
 
     public async Task StopAsync()
