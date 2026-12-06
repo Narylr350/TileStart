@@ -63,7 +63,7 @@ public sealed class PerformanceGuardTests
     {
         var showMethod = ReadShowFromShellMethod();
         var materialIndex = showMethod.IndexOf("ApplyWindowMaterial();", StringComparison.Ordinal);
-        var positionIndex = showMethod.IndexOf("PositionOnCurrentMonitor();", StringComparison.Ordinal);
+        var positionIndex = showMethod.IndexOf("PositionOnMonitor(GetCursorMonitor(), foregroundBeforeOpen);", StringComparison.Ordinal);
 
         Assert.True(positionIndex >= 0);
         Assert.True(materialIndex > positionIndex);
