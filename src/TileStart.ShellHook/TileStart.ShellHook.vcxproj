@@ -57,6 +57,7 @@
     <ItemGroup>
         <ClCompile Include="ShellHook.cpp"/>
         <ClInclude Include="HostOpenPipe.h"/>
+        <ClInclude Include="StartButtonHit.h"/>
     </ItemGroup>
     <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
 </Project>

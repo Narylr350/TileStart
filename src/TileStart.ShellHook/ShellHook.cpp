@@ -1,5 +1,6 @@
 #include <windows.h>
 #include "HostOpenPipe.h"
+#include "StartButtonHit.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -362,7 +363,9 @@ namespace
         {
             const auto* mouse = reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
             RECT start_button_rect{};
-            if (GetWindowRect(g_start_button, &start_button_rect) && PtInRect(&start_button_rect, mouse->pt) &&
+            if (IsWindowVisible(g_start_button) && GetWindowRect(g_start_button, &start_button_rect) &&
+                tilestart::HitsVisibleStart(GetParent(g_start_button), start_button_rect, mouse->pt,
+                    [](POINT point) { return GetAncestor(WindowFromPoint(point), GA_ROOT); }) &&
                 RequestHostOpen())
             {
                 return 1;

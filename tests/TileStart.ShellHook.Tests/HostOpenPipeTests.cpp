@@ -1,4 +1,5 @@
 #include "../../src/TileStart.ShellHook/HostOpenPipe.h"
+#include "../../src/TileStart.ShellHook/StartButtonHit.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -42,7 +43,15 @@ bool RunCase(const wchar_t* label, int reply, bool hold, bool expected)
 
 int main()
 {
-    bool ok = RunCase(L"accept", 1, false, true);
+    const HWND tray = reinterpret_cast<HWND>(1), game = reinterpret_cast<HWND>(2);
+    const RECT button{24, 1000, 68, 1048};
+    const POINT inside{45, 1020};
+    const bool hitOk = tilestart::HitsVisibleStart(tray, button, inside, [=](POINT) { return tray; })
+        && !tilestart::HitsVisibleStart(tray, button, inside, [=](POINT) { return game; })
+        && !tilestart::HitsVisibleStart(tray, button, inside, [](POINT) -> HWND { return nullptr; })
+        && !tilestart::HitsVisibleStart(tray, button, POINT{68, 1020}, [=](POINT) { return tray; });
+    std::wprintf(L"%ls start-hit (visible, covered, unknown, outside)\n", hitOk ? L"PASS" : L"FAIL");
+    bool ok = RunCase(L"accept", 1, false, true) && hitOk;
     ok = RunCase(L"reject", 0, false, false) && ok;
     ok = RunCase(L"disconnect", -1, false, false) && ok;
     ok = RunCase(L"silent-peer", 1, true, false) && ok;
