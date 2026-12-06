@@ -4,9 +4,11 @@
 namespace tilestart
 {
     template<class RootAtPoint>
-    bool HitsVisibleStart(HWND taskbar, const RECT& button, POINT point, RootAtPoint rootAtPoint)
+    bool HitsVisibleStart(HWND startButton, POINT point, RootAtPoint rootAtPoint)
     {
-        // Win11 的输入窗口可能是 Start 的兄弟窗口；两者都必须属于当前实际命中的任务栏。
-        return taskbar && PtInRect(&button, point) && rootAtPoint(point) == taskbar;
+        // Win11 可以隐藏 Start 定位窗口，让任务栏自身接收点击；可见性由点击位置实际命中的根窗口决定。
+        const HWND taskbar = GetParent(startButton);
+        RECT button{};
+        return taskbar && GetWindowRect(startButton, &button) && PtInRect(&button, point) && rootAtPoint(point) == taskbar;
     }
 }

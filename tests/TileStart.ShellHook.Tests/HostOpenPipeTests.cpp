@@ -43,13 +43,19 @@ bool RunCase(const wchar_t* label, int reply, bool hold, bool expected)
 
 int main()
 {
-    const HWND tray = reinterpret_cast<HWND>(1), game = reinterpret_cast<HWND>(2);
-    const RECT button{24, 1000, 68, 1048};
-    const POINT inside{45, 1020};
-    const bool hitOk = tilestart::HitsVisibleStart(tray, button, inside, [=](POINT) { return tray; })
-        && !tilestart::HitsVisibleStart(tray, button, inside, [=](POINT) { return game; })
-        && !tilestart::HitsVisibleStart(tray, button, inside, [](POINT) -> HWND { return nullptr; })
-        && !tilestart::HitsVisibleStart(tray, button, POINT{68, 1020}, [=](POINT) { return tray; });
+    // 仅用不可见的测试窗口提供真实父子关系和坐标，不操作 Explorer 或桌面输入。
+    const HWND tray = CreateWindowExW(0, L"STATIC", nullptr, WS_POPUP, 0, 0, 128, 64,
+                                      nullptr, nullptr, nullptr, nullptr);
+    const HWND anchor = tray ? CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD, 8, 4, 32, 32,
+                                              tray, nullptr, nullptr, nullptr) : nullptr;
+    RECT r{};
+    bool hitOk = anchor && !IsWindowVisible(anchor) && GetWindowRect(anchor, &r);
+    const POINT inside{r.left + 1, r.top + 1};
+    hitOk = hitOk && tilestart::HitsVisibleStart(anchor, inside, [=](POINT) { return tray; })
+        && !tilestart::HitsVisibleStart(anchor, inside, [=](POINT) { return anchor; })
+        && !tilestart::HitsVisibleStart(anchor, inside, [](POINT) -> HWND { return nullptr; })
+        && !tilestart::HitsVisibleStart(anchor, POINT{r.right, r.top}, [=](POINT) { return tray; });
+    if (tray) DestroyWindow(tray);
     std::wprintf(L"%ls start-hit (visible, covered, unknown, outside)\n", hitOk ? L"PASS" : L"FAIL");
     bool ok = RunCase(L"accept", 1, false, true) && hitOk;
     ok = RunCase(L"reject", 0, false, false) && ok;

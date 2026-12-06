@@ -362,9 +362,7 @@ namespace
         if (code == HC_ACTION && message == WM_LBUTTONDOWN && g_start_button != nullptr)
         {
             const auto* mouse = reinterpret_cast<const MSLLHOOKSTRUCT*>(data);
-            RECT start_button_rect{};
-            if (IsWindowVisible(g_start_button) && GetWindowRect(g_start_button, &start_button_rect) &&
-                tilestart::HitsVisibleStart(GetParent(g_start_button), start_button_rect, mouse->pt,
+            if (tilestart::HitsVisibleStart(g_start_button, mouse->pt,
                     [](POINT point) { return GetAncestor(WindowFromPoint(point), GA_ROOT); }) &&
                 RequestHostOpen())
             {
