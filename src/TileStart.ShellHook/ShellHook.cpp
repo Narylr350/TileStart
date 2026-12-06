@@ -1,4 +1,5 @@
-﻿#include <windows.h>
+#include <windows.h>
+#include "HostOpenPipe.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -17,7 +18,6 @@ namespace
     };
 
     constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\TileStart.Host";
-    constexpr char kOpenCommand[] = "OPEN";
     constexpr DWORD kPipeTimeoutMilliseconds = 75;
     constexpr LONGLONG kMaximumLogBytes = 4LL * 1024 * 1024;
     constexpr WORD kShellRegisterHotKeyOrdinal = 2671;
@@ -292,6 +292,8 @@ namespace
 
     BOOL RequestHostOpen()
     {
+        // 连接、写入和接收 ACK 共用一个预算；已连接但不回执时也要放行。
+        const auto deadline = GetTickCount64() + kPipeTimeoutMilliseconds;
         if (!WaitNamedPipeW(kPipeName, kPipeTimeoutMilliseconds))
         {
             return FALSE;
@@ -302,7 +304,7 @@ namespace
                                         0,
                                         nullptr,
                                         OPEN_EXISTING,
-                                        0,
+                                        FILE_FLAG_OVERLAPPED,
                                         nullptr);
         if (pipe == INVALID_HANDLE_VALUE)
         {
@@ -315,22 +317,9 @@ namespace
             AllowSetForegroundWindow(server_process);
         }
 
-        BYTE response = 0;
-        DWORD written = 0;
-        DWORD response_size = 0;
-        const BOOL delivered = WriteFile(pipe,
-                                         kOpenCommand,
-                                         sizeof(kOpenCommand) - 1,
-                                         &written,
-                                         nullptr)
-            && written == sizeof(kOpenCommand) - 1
-            && ReadFile(pipe,
-                        &response,
-                        sizeof(response),
-                        &response_size,
-                        nullptr);
+        const bool accepted = tilestart::ExchangeOpen(pipe, deadline);
         CloseHandle(pipe);
-        return delivered && response_size == sizeof(response) && response == 1;
+        return accepted;
     }
 
     HWND FindWin10StartButton(HWND taskbar)

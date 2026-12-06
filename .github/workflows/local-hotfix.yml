@@ -46,6 +46,10 @@ jobs:
         shell: pwsh
         run: choco install innosetup --yes --no-progress
 
+      - name: Check Shell open deadline on a private pipe
+        shell: pwsh
+        run: .\scripts\Test-ShellOpenPipe.ps1
+
       - name: Run tests
         shell: pwsh
         run: dotnet test tests\TileStart.Host.Tests\TileStart.Host.Tests.csproj -c Release
