@@ -193,13 +193,14 @@ public class StartWindowController : IDisposable
             return;
         }
 
+        var foregroundBeforeOpen = GetForegroundWindow();
         CancelInitialMotionPreparation();
         InteractiveProcessPriority.Boost();
         _beforeShow();
 
         StopEntranceCache();
         _foregroundLifecycle.Reset();
-        PositionOnCurrentMonitor();
+        PositionOnMonitor(GetCursorMonitor(), foregroundBeforeOpen);
         ApplyWindowMaterial();
         PrepareMotionElements();
         var animationsEnabled = SystemParameters.ClientAreaAnimation;
@@ -444,7 +445,7 @@ public class StartWindowController : IDisposable
         return MonitorFromPoint(cursor, MonitorDefaultToNearest);
     }
 
-    private void PositionOnMonitor(nint monitor)
+    private void PositionOnMonitor(nint monitor, nint foregroundBeforeOpen = 0)
     {
         var monitorInfo = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (monitor == 0 || !GetMonitorInfoW(monitor, ref monitorInfo))
@@ -455,7 +456,11 @@ public class StartWindowController : IDisposable
         var dpi = GetMonitorDpi(monitor);
         var monitorRect = ToPixelRect(monitorInfo.Monitor);
         var workArea = ToPixelRect(monitorInfo.WorkArea);
-        var taskbarRect = FindTaskbarRect(monitor);
+        var (taskbar, taskbarRect) = FindTaskbar(monitor);
+        if (foregroundBeforeOpen != 0 && taskbar != 0)
+        {
+            TryActivateTaskbarOverFullscreen(foregroundBeforeOpen, monitor, monitorRect, taskbar);
+        }
         var edge = StartWindowPlacement.InferTaskbarEdge(monitorRect, taskbarRect);
         _taskbarEdge = edge;
         var scale = 96.0 / dpi;
@@ -501,9 +506,9 @@ public class StartWindowController : IDisposable
             $"error={(positioned ? 0 : Marshal.GetLastWin32Error())}.");
     }
 
-    private static PixelRect? FindTaskbarRect(nint monitor)
+    private static (nint Handle, PixelRect? Bounds) FindTaskbar(nint monitor)
     {
-        PixelRect? result = null;
+        (nint, PixelRect?) result = (0, null);
         EnumWindows((window, _) =>
         {
             var className = new StringBuilder(64);
@@ -515,10 +520,40 @@ public class StartWindowController : IDisposable
                 return true;
             }
 
-            result = ToPixelRect(rect);
+            result = (window, ToPixelRect(rect));
             return false;
         }, 0);
         return result;
+    }
+
+    private static void TryActivateTaskbarOverFullscreen(nint foreground, nint monitor, PixelRect bounds, nint taskbar)
+    {
+        if (foreground == taskbar || MonitorFromWindow(foreground, MonitorDefaultToNearest) != monitor ||
+            GetWindowThreadProcessId(foreground, out var pid) == 0 || pid == Environment.ProcessId ||
+            !GetClientRect(foreground, out var client))
+        {
+            return;
+        }
+
+        var origin = new Point();
+        if (!ClientToScreen(foreground, ref origin) ||
+            !StartWindowPlacement.CoversMonitor(new PixelRect(origin.X, origin.Y,
+                origin.X + client.Right, origin.Y + client.Bottom), bounds))
+        {
+            return;
+        }
+
+        var className = new StringBuilder(64);
+        if (GetClassNameW(foreground, className, className.Capacity) == 0 ||
+            className.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" ||
+            GetForegroundWindow() != foreground)
+        {
+            return;
+        }
+
+        // 全屏时先给 Explorer 正常的激活机会，再由菜单取得焦点；不改任务栏的隐藏或置顶属性。
+        var accepted = SetForegroundWindow(taskbar);
+        DiagnosticLog.Write($"Fullscreen taskbar activation requested: accepted={accepted}.");
     }
 
     private static PixelRect ToPixelRect(Rect rect) => new(rect.Left, rect.Top, rect.Right, rect.Bottom);
@@ -931,6 +966,12 @@ public class StartWindowController : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(nint window, out Rect rect);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(nint window, out Rect rect);
+
+    [DllImport("user32.dll")]
+    private static extern bool ClientToScreen(nint window, ref Point point);
 
     [DllImport("user32.dll")]
     private static extern nint MonitorFromWindow(nint window, uint flags);

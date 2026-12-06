@@ -7,6 +7,15 @@ public sealed class StartWindowPlacementTests
     private static readonly PixelRect Monitor = new(0, 0, 2560, 1600);
 
     [Theory]
+    [InlineData(-1920, 0, 0, 1080, true)]
+    [InlineData(-1920, 0, 0, 1032, false)]
+    [InlineData(0, 0, 1920, 1080, false)]
+    public void FullscreenCheckUsesClientPixelsOnTheTargetMonitor(int l, int t, int r, int b, bool expected)
+    {
+        Assert.Equal(expected, StartWindowPlacement.CoversMonitor(new(l, t, r, b), new(-1920, 0, 0, 1080)));
+    }
+
+    [Theory]
     [InlineData(0, 0, 2560, 60, TaskbarEdge.Top)]
     [InlineData(0, 1540, 2560, 1600, TaskbarEdge.Bottom)]
     [InlineData(0, 0, 60, 1600, TaskbarEdge.Left)]

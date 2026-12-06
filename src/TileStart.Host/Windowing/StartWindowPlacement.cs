@@ -8,6 +8,10 @@ public readonly record struct PixelRect(int Left, int Top, int Right, int Bottom
 
 public static class StartWindowPlacement
 {
+    internal static bool CoversMonitor(PixelRect client, PixelRect monitor) =>
+        monitor.Width > 0 && monitor.Height > 0 && client.Left <= monitor.Left && client.Top <= monitor.Top &&
+        client.Right >= monitor.Right && client.Bottom >= monitor.Bottom;
+
     public static TaskbarEdge InferTaskbarEdge(PixelRect monitor, PixelRect? taskbar)
     {
         if (taskbar is not { } rect)
