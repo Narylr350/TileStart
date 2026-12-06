@@ -69,7 +69,7 @@ public class StartWindowController : IDisposable
     private readonly StartWindowLifecycle _foregroundLifecycle = new();
     private TaskbarEdge _taskbarEdge = TaskbarEdge.Bottom;
     private int _foregroundActivationGeneration;
-    private nint _fullscreenBeforeOpen;
+    private (nint App, nint Tray) _fullscreenBeforeOpen;
     private bool _allowClose;
     private bool _isDismissing;
     private HwndSource? _windowSource;
@@ -195,7 +195,7 @@ public class StartWindowController : IDisposable
         }
 
         var foregroundBeforeOpen = GetForegroundWindow();
-        _fullscreenBeforeOpen = 0;
+        _fullscreenBeforeOpen = default;
         CancelInitialMotionPreparation();
         InteractiveProcessPriority.Boost();
         _beforeShow();
@@ -372,13 +372,12 @@ public class StartWindowController : IDisposable
         _window.Focus();
         var foreground = GetForegroundWindow();
         var acquired = foreground != 0 && ForegroundBelongsToStart(foreground);
-        if (acquired && _fullscreenBeforeOpen != 0)
+        if (acquired && _fullscreenBeforeOpen.App != 0)
         {
-            // Explorer 在前台切换后才重排任务栏。等菜单取得焦点，再检查真正挡住它的窗口。
-            var fullscreen = _fullscreenBeforeOpen;
-            _fullscreenBeforeOpen = 0;
-            _ = _window.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
-                () => RevealCoveredTaskbar(fullscreen, handle, generation));
+            // 不等待 ApplicationIdle：入场渲染或游戏负载可让空闲回调晚于下一次 Win 键。
+            var (app, tray) = _fullscreenBeforeOpen;
+            _fullscreenBeforeOpen = default;
+            _ = RevealCoveredTaskbarAsync(app, tray, handle, generation);
         }
         _foregroundLifecycle.ObserveForeground(
             foreground != 0,
@@ -471,7 +470,7 @@ public class StartWindowController : IDisposable
         {
             if (IsForegroundFullscreen(foregroundBeforeOpen, monitor, monitorRect, taskbar))
             {
-                _fullscreenBeforeOpen = foregroundBeforeOpen;
+                _fullscreenBeforeOpen = (foregroundBeforeOpen, taskbar);
             }
         }
         var edge = StartWindowPlacement.InferTaskbarEdge(monitorRect, taskbarRect);
@@ -567,45 +566,47 @@ public class StartWindowController : IDisposable
         return true;
     }
 
-    private async void RevealCoveredTaskbar(nint fullscreen, nint menu, int generation)
+    private async Task RevealCoveredTaskbarAsync(nint app, nint tray, nint menu, int generation)
     {
-        if (_isDisposed || !_window.IsVisible || generation != _foregroundActivationGeneration ||
-            GetForegroundWindow() != menu)
-            return;
         var monitor = MonitorFromWindow(menu, MonitorDefaultToNearest);
-        var (tray, rect) = FindTaskbar(monitor);
-        if (tray == 0 || rect is not { Width: > 0, Height: > 0 } bounds)
-            return;
-        var point = new Point { X = bounds.Left + bounds.Width / 2, Y = bounds.Top + bounds.Height / 2 };
-        if (GetAncestor(WindowFromPoint(point), 2) != fullscreen)
-            return;
-        // 只调整普通窗口的前后顺序，不撤销游戏的置顶，也不把 Explorer 或游戏提升为置顶窗口。
-        if (((GetWindowLongPtrW(fullscreen, -20) | GetWindowLongPtrW(tray, -20)) & 8) != 0)
-            return;
-        const uint reorderOnly = SwpNoActivate | 0x0001 | 0x0002 | 0x0200 | 0x4000;
-        if (!CanSwapWithoutCoveringApp(fullscreen, tray))
+        var check = await FullscreenTaskbarReveal.RunAsync(Inspect, PlaceTrayAboveApp, Task.Delay);
+        DiagnosticLog.Write($"Fullscreen Start-button hit: result={check}.");
+
+        TaskbarHit Inspect()
         {
-            // 先让任务栏与全屏窗口相邻；不能把全屏应用降到其他可见应用后面。
-            if (!SetWindowPos(tray, fullscreen, 0, 0, 0, 0, reorderOnly)) return;
-            await Task.Delay(100);
-            if (_isDisposed || generation != _foregroundActivationGeneration || GetForegroundWindow() != menu ||
-                GetAncestor(WindowFromPoint(point), 2) != fullscreen || !CanSwapWithoutCoveringApp(fullscreen, tray) ||
-                ((GetWindowLongPtrW(fullscreen, -20) | GetWindowLongPtrW(tray, -20)) & 8) != 0) return;
+            if (_isDisposed || _isDismissing || !_window.IsVisible || generation != _foregroundActivationGeneration ||
+                GetForegroundWindow() != menu || MonitorFromWindow(menu, 0) != monitor ||
+                MonitorFromWindow(app, 0) != monitor || MonitorFromWindow(tray, 0) != monitor)
+                return TaskbarHit.Inactive;
+
+            // Start 的定位窗口可以隐藏；读取其矩形，用实际命中窗口判断按钮是否可点。
+            var start = FindWindowExW(tray, 0, "Start", null);
+            if (start == 0 || !GetWindowRect(start, out var r) || r.Right <= r.Left || r.Bottom <= r.Top ||
+                !GetWindowRect(tray, out var t)) return TaskbarHit.NoButton;
+            var point = new Point { X = r.Left + (r.Right - r.Left) / 2, Y = r.Top + (r.Bottom - r.Top) / 2 };
+            if (point.X < t.Left || point.X >= t.Right || point.Y < t.Top || point.Y >= t.Bottom ||
+                MonitorFromPoint(point, 0) != monitor) return TaskbarHit.NoButton;
+            var hit = GetAncestor(WindowFromPoint(point), 2);
+            if (hit == tray) return TaskbarHit.Taskbar;
+            if (hit != app) return TaskbarHit.OtherWindow;
+            return ((GetWindowLongPtrW(app, -20) | GetWindowLongPtrW(tray, -20)) & 8) == 0
+                ? TaskbarHit.Covered : TaskbarHit.TopmostBand;
         }
-        var moved = SetWindowPos(fullscreen, tray, 0, 0, 0, 0, reorderOnly);
-        DiagnosticLog.Write($"Fullscreen taskbar order requested: accepted={moved}.");
+
+        void PlaceTrayAboveApp()
+        {
+            // 只移动任务栏到原全屏窗口前一位，不移动游戏或其他应用。前一窗口若在置顶层，
+            // 使用 HWND_TOP（不是 HWND_TOPMOST）保持任务栏原有的普通窗口层。
+            var previous = GetWindow(app, 3); // GW_HWNDPREV
+            if (previous == tray) return;
+            if (previous != 0 && (GetWindowLongPtrW(previous, -20) & 8) != 0) previous = 0;
+            const uint reorderOnly = SwpNoActivate | 0x0001 | 0x0002 | 0x0200 | 0x4000;
+            SetWindowPos(tray, previous, 0, 0, 0, 0, reorderOnly);
+        }
     }
 
-    private static bool CanSwapWithoutCoveringApp(nint fullscreen, nint tray)
-    {
-        var next = fullscreen;
-        for (int i = 0; i < 512 && (next = GetWindow(next, 2)) != 0; i++)
-        {
-            if (next == tray) return true;
-            if (IsNativeWindowVisible(next)) return false;
-        }
-        return false;
-    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern nint FindWindowExW(nint parent, nint after, string className, string? title);
 
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint window, uint flags);
